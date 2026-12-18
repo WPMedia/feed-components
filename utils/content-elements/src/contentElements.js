@@ -15,6 +15,39 @@ export const absoluteUrl = (url, domain) => {
   return url
 }
 
+const BARE_AMPERSAND = /&(?![a-zA-Z][a-zA-Z0-9]*;|#\d+;|#[xX][0-9a-fA-F]+;)/g
+
+// The contents of <script> and <style> are raw text (the HTML parser does not
+// decode entities there) and comments are not parsed at all, so an & in them
+// must stay as-is. Group 1 is the <script> or <style> open tag, group 3 its
+// contents, group 4 the close tag. Group 5 is a comment.
+const RAW_TEXT =
+  /(<(script|style)\b[^>]*>)([\s\S]*?)(<\/\2\s*>)|(<!--[\s\S]*?-->)/gi
+
+/**
+ * Escape any "&" that does not start something shaped like a character
+ * reference: &name; or &#123; or &#x1F; (or &#X1F;). Those are left alone so
+ * existing entities are not double-escaped. Names are not checked against the
+ * list of real HTML entities. The contents of <script> and <style> elements
+ * and of comments are left unchanged; the attributes on a <script> or <style>
+ * open tag are still escaped.
+ *
+ * @param {string} html - serialized HTML
+ * @returns {string} the HTML with bare ampersands escaped as &amp;
+ */
+export const escapeBareAmpersands = (html) => {
+  const escape = (text) => text.replace(BARE_AMPERSAND, '&amp;')
+  let out = ''
+  let last = 0
+  for (const match of html.matchAll(RAW_TEXT)) {
+    const [whole, openTag, , contents, closeTag] = match
+    out += escape(html.slice(last, match.index))
+    out += openTag ? escape(openTag) + contents + closeTag : whole
+    last = match.index + whole.length
+  }
+  return out + escape(html.slice(last))
+}
+
 export function BuildContent() {
   // RSS src and href should be fully qualified urls. Fix links that start
   // with // or /
@@ -387,6 +420,14 @@ export function BuildContent() {
         item && body.push(item)
       }
     })
-    return body.length ? decode(fragment(body).toString()) : ''
+    // xmlbuilder2 escapes everything it serializes, and decode() undoes that
+    // one level of escaping so HTML passed in as strings (text, raw_html,
+    // headers, list items, and so on) comes out as markup. decode() also
+    // undoes the escaping in attribute values, so a & that xmlbuilder2
+    // escaped in, for example, a resizer image src ends up bare again. That
+    // is invalid HTML, so re-escape bare ampersands afterwards.
+    return body.length
+      ? escapeBareAmpersands(decode(fragment(body).toString()))
+      : ''
   }
 }

@@ -1,4 +1,11 @@
-import { BuildContent } from './contentElements'
+import { BuildContent, escapeBareAmpersands } from './contentElements'
+
+// RESIZER_TOKEN_VERSION selects the key in an image's ANS auth object
+// (auth: { 2: '...' }) that the real resizer uses to build a v2 URL.
+jest.mock('fusion:environment', () => ({
+  resizerKey: '12345',
+  RESIZER_TOKEN_VERSION: 2,
+}))
 
 const domain = 'https://www.example.com'
 const resizerKey = 'ABC123'
@@ -259,6 +266,128 @@ it('generate image content element', () => {
   // prettier-ignore
   expect(text).toBe(
     "<img src=\"https://www.example.com/resizer/abcdefghijklmnopqrstuvwxyz=/arc-anglerfish-arc2-prod-demo.s3.amazonaws.com/public/FK3A3PGSLNFYXCHLKWQGADE2ZA.jpg\" alt=\"\" height=\"1275\" width=\"1920\"/>",
+  )
+})
+
+it('escapes & in resizer v2 image src query parameters', () => {
+  const ce = [
+    {
+      type: 'image',
+      _id: 'MFRTNPUNGBFXBNAHTKPFT5ODOI',
+      auth: { 2: 'abc123' },
+      height: 680,
+      url: 'https://cloudfront-us-east-1.images.arcpublishing.com/demo/MFRTNPUNGBFXBNAHTKPFT5ODOI.jpg',
+      width: 1200,
+    },
+  ]
+  // Use the real resizer (this file otherwise uses the __mocks__ version)
+  // so the src carries the v2 query string: ?auth=...&smart=true&width=...
+  let RealBuildContent
+  jest.isolateModules(() => {
+    jest.doMock('@wpmedia/feeds-resizer', () =>
+      jest.requireActual('@wpmedia/feeds-resizer'),
+    )
+    RealBuildContent = require('./contentElements').BuildContent
+  })
+  const text = new RealBuildContent().parse(
+    ce,
+    'all',
+    domain,
+    resizerKey,
+    'https://www.example.com/resizer/v2',
+  )
+  expect(text).toBe(
+    '<img src="https://www.example.com/resizer/v2/MFRTNPUNGBFXBNAHTKPFT5ODOI.jpg?auth=abc123&amp;smart=true&amp;width=1200&amp;height=680" alt="" height="680" width="1200"/>',
+  )
+  expect(text).not.toMatch(/&(?!amp;)/)
+})
+
+it('escapes & in links inside text without double-escaping existing entities', () => {
+  const ce = [
+    {
+      type: 'text',
+      content:
+        'AT&amp;T and Barnes & Noble &mdash; <a href="https://www.example.com/?a=1&amp;b=2&c=3">link</a> &#8220;quoted&#x201D;',
+    },
+  ]
+  const text = MyBuildContent.parse(ce, 'all', domain)
+  expect(text).toBe(
+    '<p>AT&amp;T and Barnes &amp; Noble &mdash; <a href="https://www.example.com/?a=1&amp;b=2&amp;c=3">link</a> &#8220;quoted&#x201D;</p>',
+  )
+})
+
+describe('escapeBareAmpersands', () => {
+  it('escapes a bare &', () => {
+    expect(escapeBareAmpersands('a=1&b=2')).toBe('a=1&amp;b=2')
+  })
+
+  it('leaves named, decimal, and hex entities alone', () => {
+    const html = '&amp; &lt; &nbsp; &#38; &#x26; &#X26; &AElig;'
+    expect(escapeBareAmpersands(html)).toBe(html)
+  })
+
+  it('escapes & that only looks like the start of an entity', () => {
+    expect(escapeBareAmpersands('&smart=true & &#; &#x; &amp')).toBe(
+      '&amp;smart=true &amp; &amp;#; &amp;#x; &amp;amp',
+    )
+  })
+
+  it('leaves script, style, and comment contents unchanged', () => {
+    const html =
+      '<script>if (a && b) {}</script><STYLE>a[href*="?x=1&y=2"] {}</STYLE><!-- a & b -->'
+    expect(escapeBareAmpersands(html)).toBe(html)
+  })
+
+  it('escapes the attributes of a script tag but not its contents', () => {
+    expect(
+      escapeBareAmpersands('<script src="/w.js?a=1&b=2">x && y</script>'),
+    ).toBe('<script src="/w.js?a=1&amp;b=2">x && y</script>')
+  })
+
+  it('escapes text before, between, and after raw-text elements', () => {
+    expect(
+      escapeBareAmpersands(
+        'A & B<script>a && b</script>C & D<style>e & f</style>E & F',
+      ),
+    ).toBe(
+      'A &amp; B<script>a && b</script>C &amp; D<style>e & f</style>E &amp; F',
+    )
+  })
+
+  it('escapes everything after a script tag that is never closed', () => {
+    expect(escapeBareAmpersands('<script>a && b')).toBe(
+      '<script>a &amp;&amp; b',
+    )
+  })
+})
+
+it('does not escape & inside script, style, or comments in raw_html', () => {
+  const ce = [
+    {
+      type: 'raw_html',
+      content:
+        '<div data-q="a=1&b=2">Q & A</div><script type="application/ld+json">{"url":"https://www.example.com/?a=1&b=2"}</script><script>if (a && b) { go() }</script><style>a[href*="&"] { color: red }</style><!-- R & D -->',
+    },
+  ]
+  const text = MyBuildContent.parse(ce, 'all', domain)
+  expect(text).toBe(
+    '<p><div data-q="a=1&amp;b=2">Q &amp; A</div><script type="application/ld+json">{"url":"https://www.example.com/?a=1&b=2"}</script><script>if (a && b) { go() }</script><style>a[href*="&"] { color: red }</style><!-- R & D --></p>',
+  )
+})
+
+it('does not escape & inside a script in an oembed_response', () => {
+  const ce = [
+    {
+      type: 'oembed_response',
+      subtype: 'youtube',
+      raw_oembed: {
+        html: '<iframe src="https://www.example.com/embed?a=1&b=2"></iframe><script>if (a && b) { go() }</script>',
+      },
+    },
+  ]
+  const text = MyBuildContent.parse(ce, 'all', domain)
+  expect(text).toBe(
+    '<iframe src="https://www.example.com/embed?a=1&amp;b=2"></iframe><script>if (a && b) { go() }</script>',
   )
 })
 
@@ -526,7 +655,7 @@ it('generate gallery content elements', () => {
   ]
   const text = MyBuildContent.parse(ce, 'all', domain, resizerKey, resizerURL)
   expect(text).toBe(
-    '<img src="https://www.example.com/resizer/abcdefghijklmnopqrstuvwxyz=/arc-anglerfish-arc2-prod-demo.s3.amazonaws.com/public/LLNQVAK74VHTFICZG4MAVRVSLE" alt="HOLLYWOOD, CA - FEBRUARY 26:  Host Jimmy Kimmel speaks onstage during the 89th Annual Academy Awards at Hollywood & Highland Center on February 26, 2017 in Hollywood, California.  (Photo by Kevin Winter/Getty Images)" height="3107" width="4373"/><img src="https://www.example.com/resizer/abcdefghijklmnopqrstuvwxyz=/arc-anglerfish-arc2-prod-demo.s3.amazonaws.com/public/VG7MMON4F5DATFL6DD3VA3Z2BE" alt="Sidney Poitier, left, and Lilia Skala, in scene from the film Lilies of the Field, 1963 for which Poitier won the best actor Oscar in 1964. (AP Photo)" height="2344" width="3011"/><img src="https://www.example.com/resizer/abcdefghijklmnopqrstuvwxyz=/arc-anglerfish-arc2-prod-demo.s3.amazonaws.com/public/MS75LP7NQBBUTD7KJGOQZ2XLZQ" alt="Left to right Fred Astaire, master of Ceremonies, Joe Makiewicz, who was a two time winner for director and writing (All About Eve), Dr. Ralph Bunche, who made an award, Darryl Zanuck, who won an Oscar and the Thalberg Award, and President of the academy of Motion Picture Arts and Sciences Charles Brackett. Awards were made in Hollywood, Los Angeles on March 29, 1951. (AP Photo)" height="2223" width="3000"/>',
+    '<img src="https://www.example.com/resizer/abcdefghijklmnopqrstuvwxyz=/arc-anglerfish-arc2-prod-demo.s3.amazonaws.com/public/LLNQVAK74VHTFICZG4MAVRVSLE" alt="HOLLYWOOD, CA - FEBRUARY 26:  Host Jimmy Kimmel speaks onstage during the 89th Annual Academy Awards at Hollywood &amp; Highland Center on February 26, 2017 in Hollywood, California.  (Photo by Kevin Winter/Getty Images)" height="3107" width="4373"/><img src="https://www.example.com/resizer/abcdefghijklmnopqrstuvwxyz=/arc-anglerfish-arc2-prod-demo.s3.amazonaws.com/public/VG7MMON4F5DATFL6DD3VA3Z2BE" alt="Sidney Poitier, left, and Lilia Skala, in scene from the film Lilies of the Field, 1963 for which Poitier won the best actor Oscar in 1964. (AP Photo)" height="2344" width="3011"/><img src="https://www.example.com/resizer/abcdefghijklmnopqrstuvwxyz=/arc-anglerfish-arc2-prod-demo.s3.amazonaws.com/public/MS75LP7NQBBUTD7KJGOQZ2XLZQ" alt="Left to right Fred Astaire, master of Ceremonies, Joe Makiewicz, who was a two time winner for director and writing (All About Eve), Dr. Ralph Bunche, who made an award, Darryl Zanuck, who won an Oscar and the Thalberg Award, and President of the academy of Motion Picture Arts and Sciences Charles Brackett. Awards were made in Hollywood, Los Angeles on March 29, 1951. (AP Photo)" height="2223" width="3000"/>',
   )
 })
 
