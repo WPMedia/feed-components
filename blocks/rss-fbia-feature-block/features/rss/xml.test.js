@@ -2,6 +2,16 @@
 import Consumer from 'fusion:consumer'
 import { FbiaRss } from './xml'
 
+// The FB-IA footer includes the current year ("© 2024 google news"), so pin
+// the clock to the year the snapshots were recorded in.
+beforeAll(() => {
+  jest.useFakeTimers({ now: new Date('2024-07-15T00:00:00Z') })
+})
+
+afterAll(() => {
+  jest.useRealTimers()
+})
+
 const articles = {
   content_elements: [
     {
