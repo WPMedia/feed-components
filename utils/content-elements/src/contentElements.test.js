@@ -359,6 +359,76 @@ describe('escapeBareAmpersands', () => {
       '<script>a &amp;&amp; b',
     )
   })
+
+  it('still skips a closed element that follows an unclosed one', () => {
+    expect(
+      escapeBareAmpersands('<!-- a & b <script>c && d</script> e & f'),
+    ).toBe('<!-- a &amp; b <script>c && d</script> e &amp; f')
+    expect(escapeBareAmpersands('<style>a & b <!-- c & d --> e & f')).toBe(
+      '<style>a &amp; b <!-- c & d --> e &amp; f',
+    )
+  })
+
+  it('ignores <script> and <!-- inside quoted attribute values', () => {
+    expect(
+      escapeBareAmpersands(
+        '<p title="<script>">a & b</p><script>x && y</script>',
+      ),
+    ).toBe('<p title="<script>">a &amp; b</p><script>x && y</script>')
+    expect(
+      escapeBareAmpersands(
+        '<img alt=\'the <!-- marker\' src="/i.jpg?a=1&b=2"/> c & d <!-- e & f -->',
+      ),
+    ).toBe(
+      '<img alt=\'the <!-- marker\' src="/i.jpg?a=1&amp;b=2"/> c &amp; d <!-- e & f -->',
+    )
+  })
+
+  it('does not end a script open tag at a > inside a quoted value', () => {
+    expect(
+      escapeBareAmpersands(
+        '<script data-q="a>b&c" data-r=\'d>e\'>x && y</script> z & w',
+      ),
+    ).toBe(
+      '<script data-q="a>b&amp;c" data-r=\'d>e\'>x && y</script> z &amp; w',
+    )
+  })
+
+  it('escapes to the end when a quoted value or tag never closes', () => {
+    expect(
+      escapeBareAmpersands('<p title="a & b><script>c && d</script>'),
+    ).toBe('<p title="a &amp; b><script>c &amp;&amp; d</script>')
+    expect(escapeBareAmpersands('a & b < c && d')).toBe(
+      'a &amp; b < c &amp;&amp; d',
+    )
+  })
+
+  it('does not treat <scripts> or <style-x> as raw-text elements', () => {
+    expect(
+      escapeBareAmpersands('<scripts>a & b</scripts><style-x>c & d</style-x>'),
+    ).toBe('<scripts>a &amp; b</scripts><style-x>c &amp; d</style-x>')
+  })
+
+  it('runs in linear time on many unclosed comments and script tags', () => {
+    // A single regex over whole elements took 10 to 12 seconds on each of
+    // the first three, and almost 2 minutes on the unterminated "<script".
+    // The rest cover unterminated tags, quotes, and close tags.
+    for (const unit of [
+      '<!--',
+      '<script>',
+      '<style>',
+      '<script',
+      '<a ',
+      '<p title="',
+      '<p></script',
+    ]) {
+      const html = `${unit}&`.repeat(100000)
+      const start = Date.now()
+      const result = escapeBareAmpersands(html)
+      expect(Date.now() - start).toBeLessThan(1000)
+      expect(result).toBe(`${unit}&amp;`.repeat(100000))
+    }
+  })
 })
 
 it('does not escape & inside script, style, or comments in raw_html', () => {

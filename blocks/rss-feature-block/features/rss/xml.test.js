@@ -168,3 +168,65 @@ it('returns RSS template with empty values', () => {
     },
   })
 })
+
+it('escapes & in content:encoded image URLs and text', () => {
+  // Load Rss with the real resizer (utils/content-elements/__mocks__ replaces
+  // it by default), a resizer v2 environment, and an absolute resizer URL, so
+  // body images get ?auth=...&smart=true&width=... src values. The other
+  // tests in this file keep the default mocks.
+  let IsolatedRss
+  jest.isolateModules(() => {
+    jest.doMock('@wpmedia/feeds-resizer', () =>
+      jest.requireActual('@wpmedia/feeds-resizer'),
+    )
+    jest.doMock('fusion:environment', () => ({
+      resizerKey: '12345',
+      RESIZER_TOKEN_VERSION: 2,
+    }))
+    jest.doMock('fusion:properties', () =>
+      jest.fn().mockReturnValue({
+        resizerURL: 'https://www.example.com/resizer/v2',
+        feedDomainURL: 'https://www.example.com',
+      }),
+    )
+    IsolatedRss = require('./xml').Rss
+  })
+
+  const rss = IsolatedRss({
+    requestUri: 'https://www.example.com/arc/outboundfeeds/rss/',
+    arcSite: 'demo',
+    globalContent: {
+      content_elements: [
+        {
+          display_date: '2026-12-16T15:02:08.918Z',
+          website_url: '/ciudad/2026/12/16/metro-cdmx/',
+          headlines: { basic: 'Metro CDMX' },
+          content_elements: [
+            { type: 'text', content: 'Barnes & Noble and AT&amp;T' },
+            {
+              type: 'image',
+              _id: 'MFRTNPUNGBFXBNAHTKPFT5ODOI',
+              auth: { 2: 'abc123' },
+              url: 'https://cloudfront-us-east-1.images.arcpublishing.com/demo/MFRTNPUNGBFXBNAHTKPFT5ODOI.jpg',
+              width: 1200,
+              height: 680,
+            },
+          ],
+        },
+      ],
+    },
+    customFields: {
+      itemTitle: 'headlines.basic',
+      pubDate: 'display_date',
+      includePromo: false,
+      resizerKVP: {},
+      includeContent: 'all',
+    },
+  })
+
+  const body = rss.rss.channel.item[0]['content:encoded'].$
+  expect(body).toBe(
+    '<p>Barnes &amp; Noble and AT&amp;T</p>' +
+      '<img src="https://www.example.com/resizer/v2/MFRTNPUNGBFXBNAHTKPFT5ODOI.jpg?auth=abc123&amp;smart=true&amp;width=1200&amp;height=680" alt="" height="680" width="1200"/>',
+  )
+})

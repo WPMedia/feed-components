@@ -17,35 +17,119 @@ export const absoluteUrl = (url, domain) => {
 
 const BARE_AMPERSAND = /&(?![a-zA-Z][a-zA-Z0-9]*;|#\d+;|#[xX][0-9a-fA-F]+;)/g
 
-// The contents of <script> and <style> are raw text (the HTML parser does not
-// decode entities there) and comments are not parsed at all, so an & in them
-// must stay as-is. Group 1 is the <script> or <style> open tag, group 3 its
-// contents, group 4 the close tag. Group 5 is a comment.
-const RAW_TEXT =
-  /(<(script|style)\b[^>]*>)([\s\S]*?)(<\/\2\s*>)|(<!--[\s\S]*?-->)/gi
-
 /**
  * Escape any "&" that does not start something shaped like a character
  * reference: &name; or &#123; or &#x1F; (or &#X1F;). Those are left alone so
  * existing entities are not double-escaped. Names are not checked against the
- * list of real HTML entities. The contents of <script> and <style> elements
- * and of comments are left unchanged; the attributes on a <script> or <style>
- * open tag are still escaped.
+ * list of real HTML entities.
+ *
+ * The contents of <script> and <style> elements are raw text (the HTML parser
+ * does not decode entities there) and comments are not parsed at all, so an &
+ * in them is left unchanged. The attributes on a <script> or <style> open tag
+ * are still escaped. An element or comment that is never closed is escaped
+ * like ordinary text.
+ *
+ * The scan steps from tag to tag, so "<script>" or "<!--" inside a quoted
+ * attribute value (for example alt="the <script> tag", which decode() turns
+ * back into a literal <) does not start a raw-text element, and a ">" inside
+ * a quoted value does not end a tag.
+ *
+ * Every search starts after the previous one, and a close marker that is
+ * missing is only searched for once, so the scan is linear. A single regex
+ * over whole elements is not: it takes quadratic time on input with many
+ * unclosed "<!--" or "<script>" (CodeQL js/polynomial-redos).
  *
  * @param {string} html - serialized HTML
  * @returns {string} the HTML with bare ampersands escaped as &amp;
  */
 export const escapeBareAmpersands = (html) => {
   const escape = (text) => text.replace(BARE_AMPERSAND, '&amp;')
-  let out = ''
-  let last = 0
-  for (const match of html.matchAll(RAW_TEXT)) {
-    const [whole, openTag, , contents, closeTag] = match
-    out += escape(html.slice(last, match.index))
-    out += openTag ? escape(openTag) + contents + closeTag : whole
-    last = match.index + whole.length
+  // Matches "<name" or "</name" at lastIndex. A tag name runs until
+  // whitespace, "/", or ">", so <scripts> and <style-x> get their own names.
+  const tagStart = /<(\/?)([a-zA-Z][^\s/>]*)/y
+  const closeTags = {
+    script: /<\/script(?=[\s/>])/gi,
+    style: /<\/style(?=[\s/>])/gi,
   }
-  return out + escape(html.slice(last))
+  const unclosed = new Set() // kinds with no close marker left in html
+  let out = ''
+  let copied = 0 // html before this index has been added to out
+  let i = 0
+
+  while ((i = html.indexOf('<', i)) !== -1) {
+    if (html.startsWith('<!--', i)) {
+      const close = unclosed.has('comment') ? -1 : html.indexOf('-->', i + 4)
+      if (close === -1) {
+        unclosed.add('comment')
+        i += 4
+        continue
+      }
+      out += escape(html.slice(copied, i)) + html.slice(i, close + 3)
+      copied = i = close + 3
+      continue
+    }
+
+    tagStart.lastIndex = i
+    const tag = tagStart.exec(html)
+    if (!tag) {
+      // A "<" that does not start a tag, such as "a < b".
+      i += 1
+      continue
+    }
+    const end = findTagEnd(html, tagStart.lastIndex)
+    if (end === -1) {
+      // The tag never ends, so the rest of html is inside it.
+      break
+    }
+
+    const name = tag[2].toLowerCase()
+    const closeTag = !tag[1] && !unclosed.has(name) && closeTags[name]
+    if (closeTag) {
+      closeTag.lastIndex = end
+      const close = closeTag.exec(html)
+      const closeEnd = close ? html.indexOf('>', close.index) + 1 : 0
+      if (closeEnd) {
+        out += escape(html.slice(copied, end)) + html.slice(end, closeEnd)
+        copied = i = closeEnd
+        continue
+      }
+      unclosed.add(name)
+    }
+    i = end
+  }
+  return out + escape(html.slice(copied))
+}
+
+/**
+ * Find where a tag ends, skipping over quoted attribute values, which may
+ * contain ">".
+ *
+ * @param {string} html - serialized HTML
+ * @param {number} from - index just past the tag name
+ * @returns {number} index just past the closing ">", or -1 if there is none
+ */
+const findTagEnd = (html, from) => {
+  let i = from
+  while (i < html.length) {
+    const ch = html[i]
+    if (ch === '>') {
+      return i + 1
+    }
+    i += 1
+    if (ch === '=') {
+      while (i < html.length && /\s/.test(html[i])) {
+        i += 1
+      }
+      if (html[i] === '"' || html[i] === "'") {
+        const closeQuote = html.indexOf(html[i], i + 1)
+        if (closeQuote === -1) {
+          return -1
+        }
+        i = closeQuote + 1
+      }
+    }
+  }
+  return -1
 }
 
 export function BuildContent() {
